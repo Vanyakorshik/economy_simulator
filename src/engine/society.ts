@@ -1,7 +1,8 @@
 // src/engine/society.ts
 import {
-  WorldState, Decisions, AgitationCampaign, StratumId, EliteId, RNG,
+  WorldState, Decisions, StratumId, EliteId,
 } from './types';
+import { RNG } from './rng';
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
