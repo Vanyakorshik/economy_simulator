@@ -13,25 +13,23 @@ export type EliteId =
   | 'security' | 'regional_barons' | 'media_intelligentsia'
   | 'technocrats' | 'foreign_capital';
 
-// ===== Макро =====
 export interface MacroState {
-  gdpReal: number;              // квартальный ВВП, млрд тгр
-  gdpPotential: number;         // квартальный потенциальный ВВП
-  gdpGap: number;               // разрыв выпуска (доля)
-  inflation: number;            // годовая (доля), храним уже как годовую
-  inflationExpectations: number; // годовая (доля)
-  unemployment: number;         // доля рабочей силы
-  realIncomeIndex: number;      // база 100
-  productivity: number;         // индекс, база 100
-  investmentShare: number;      // инвестиции / ВВП (доля)
-  consumptionShare: number;     // потребление / ВВП (доля)
-  exchangeRate: number;         // тгр за 1 USD
-  reserves: number;             // ЗВР, млрд тгр
-  informalShare: number;        // доля теневой экономики
-  corruption: number;           // 0..100
+  gdpReal: number;               // квартальный ВВП, млрд тгр
+  gdpPotential: number;          // квартальный потенциальный ВВП
+  gdpGap: number;                // разрыв выпуска (доля)
+  inflation: number;             // годовая доля
+  inflationExpectations: number; // годовая доля
+  unemployment: number;          // доля рабочей силы
+  realIncomeIndex: number;       // база 100
+  productivity: number;          // индекс, база 100
+  investmentShare: number;       // доля ВВП
+  consumptionShare: number;      // доля ВВП
+  exchangeRate: number;          // тгр за 1 USD
+  reserves: number;              // суммарные ЗВР (FX + золото), млрд тгр
+  informalShare: number;         // доля теневой экономики
+  corruption: number;            // 0..100
 }
 
-// ===== Бюджет =====
 export interface FiscalState {
   vatRate: number;
   incomeTaxRate: number;
@@ -47,70 +45,77 @@ export interface FiscalState {
     infrastructure: number;
     defense: number;
     subsidies: number;
-    debtService: number;        // считается движком (купоны + дисконт), не редактируется напрямую
+    debtService: number;
   };
 
   revenuesTotal: number;
   expensesTotal: number;
   balance: number;
-  riskPremium: number;          // годовая доля (премия за риск страны)
+  riskPremium: number;           // годовая доля
   stabilizingFund: number;
 }
 
-// ===== Облигации / госдолг =====
 export type BondCurrency = 'local' | 'usd';
 export type CouponType = 'fixed' | 'floater' | 'discount';
 export type CouponFrequency = 'quarterly' | 'semiannual' | 'annual';
 export type BondStatus = 'active' | 'matured' | 'bought_back';
 
 export interface BondIssue {
-  id: string;                    // ОФЗ-0001 / ОФЗ-Д-0001
+  id: string;
   currency: BondCurrency;
   issuedQuarter: number;
-  maturityYears: number;         // 1..20
-  maturityQuarter: number;       // абсолютный квартал погашения
+  maturityYears: number;
+  maturityQuarter: number;
   couponType: CouponType;
-  couponRate: number;            // годовая доля (для fixed)
-  couponSpread: number;          // годовая доля (для floater, спред к КС)
+  couponRate: number;
+  couponSpread: number;
   couponFrequency: CouponFrequency;
   nextCouponQuarter: number;
-  faceValueTotal: number;        // номинал при выпуске (в валюте выпуска)
-  remainingPrincipal: number;    // остаток (в валюте выпуска)
-  issueYield: number;            // годовая доходность на момент выпуска
-  cumulativeBoughtBack: number;  // накопленно откуплено (в валюте выпуска)
-  boughtBackThisQuarter: number; // за текущий квартал
+  faceValueTotal: number;
+  remainingPrincipal: number;
+  issueYield: number;
+  cumulativeBoughtBack: number;
+  boughtBackThisQuarter: number;
   status: BondStatus;
 }
 
 export interface DebtState {
   bonds: BondIssue[];
-  nextLocalSeq: number;          // например 6 → следующий будет ОФЗ-0006
-  nextUsdSeq: number;            // например 2 → следующий будет ОФЗ-Д-0002
+  nextLocalSeq: number;
+  nextUsdSeq: number;
 
-  totalLocal: number;            // млрд тгр
-  totalUsd: number;              // млрд usd
-  totalUsdInLocal: number;       // млрд тгр по текущему курсу
-  totalDebt: number;             // млрд тгр
-  debtToGdp: number;             // доля от годового ВВП
+  totalLocal: number;
+  totalUsd: number;
+  totalUsdInLocal: number;
+  totalDebt: number;
+  debtToGdp: number;
 
-  principalDueNextQuarter: number; // млрд тгр (эквивалент)
-  couponsDueNextQuarter: number;   // млрд тгр (эквивалент)
+  principalDueNextQuarter: number;
+  couponsDueNextQuarter: number;
 
-  capacityLocalThisQuarter: number; // млрд тгр — доступная ёмкость рынка на этот квартал
-  capacityUsdThisQuarter: number;   // млрд usd
+  capacityLocalThisQuarter: number;
+  capacityUsdThisQuarter: number;
 }
 
-// ===== ЦБ =====
 export interface MonetaryState {
-  keyRate: number;               // годовая доля
-  creditRate: number;            // годовая доля (считается)
+  keyRate: number;
+  creditRate: number;
   reserveRequirement: number;
   qeActive: boolean;
   qeVolume: number;
-  cbIndependence: number;        // 0..100
+  cbIndependence: number;
 }
 
-// ===== Фирмы =====
+export interface ReservesState {
+  fxUsd: number;               // млрд USD
+  goldOzMln: number;           // млн тройских унций
+  goldPriceUsd: number;        // USD за унцию
+  goldStorageCost: number;     // годовая доля (0.002)
+  goldSpread: number;          // доля комиссии/спреда (0.015)
+  maxGoldTradeUsd: number;     // лимит сделки за квартал, млрд USD
+  lastGoldChangePct: number;   // изменение цены за прошлый квартал (доля)
+}
+
 export interface FirmState {
   id: string;
   name: string;
@@ -130,7 +135,6 @@ export interface FirmState {
   subsidiesReceived: number;
 }
 
-// ===== Общество =====
 export interface StratumState {
   id: StratumId;
   name: string;
@@ -163,7 +167,6 @@ export interface SocietyState {
   politicalCapital: number;
 }
 
-// ===== Мир =====
 export interface WorldState {
   quarter: number;
   scenarioId: string;
@@ -172,6 +175,7 @@ export interface WorldState {
   fiscal: FiscalState;
   debt: DebtState;
   monetary: MonetaryState;
+  reservesState: ReservesState;
   firms: Record<string, FirmState>;
   society: SocietyState;
   history: HistoryPoint[];
@@ -187,20 +191,24 @@ export interface HistoryPoint {
   socialTension: number;
 }
 
-// ===== Решения =====
 export interface BondIssuance {
   currency: BondCurrency;
-  amount: number;            // номинал, млрд в валюте выпуска
-  maturityYears: number;     // 1..20
+  amount: number;              // номинал, млрд в валюте выпуска
+  maturityYears: number;       // 1..20
   couponType: CouponType;
-  couponRate?: number;       // для fixed; если не задано — берём required yield
-  couponSpread?: number;     // для floater; если не задано — берём требуемый спред
+  couponRate?: number;         // для fixed
+  couponSpread?: number;       // для floater
   couponFrequency: CouponFrequency;
 }
 
 export interface BondBuyback {
   bondId: string;
-  amount?: number;           // если не задано — берём максимум (7% остатка)
+  amount?: number;             // номинал к откупу; если не задано — максимум 7%
+}
+
+export interface GoldTradeDecision {
+  action: 'buy' | 'sell';
+  amountUsd: number;           // млрд USD (рыночная стоимость без спреда)
 }
 
 export interface FirmAction {
@@ -223,6 +231,7 @@ export interface Decisions {
 
   bondIssuances?: BondIssuance[];
   bondBuybacks?: BondBuyback[];
+  goldTrade?: GoldTradeDecision;
 
   keyRate?: number;
   reserveRequirement?: number;
@@ -237,7 +246,6 @@ export interface Decisions {
   repressionLevel?: number;
 }
 
-// ===== Explainability =====
 export interface ExplanationItem {
   label: string;
   value: number;
