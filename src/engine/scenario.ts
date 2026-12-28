@@ -19,7 +19,7 @@ export const SCENARIO_STABLE: WorldState = {
     investmentShare: 0.20,
     consumptionShare: 0.55,
     exchangeRate: 50,
-    reserves: 1400, // (20 fx + 8 gold) * 50
+    reserves: 1400,
     informalShare: 0.18,
     corruption: 45,
   },
@@ -39,6 +39,7 @@ export const SCENARIO_STABLE: WorldState = {
       infrastructure: 100,
       defense: 95,
       subsidies: 70,
+      agitation: 0,
       debtService: 0,
     },
 
@@ -204,6 +205,8 @@ export const SCENARIO_STABLE: WorldState = {
     approval: 52,
     socialTension: 35,
     politicalCapital: 60,
+    propagandaFatigue: 0,
+    lastTurnEvents: [],
 
     strata: {
       formal_workers: { id: 'formal_workers', name: 'Формальные работники', populationShare: 0.25, realIncome: 100, mood: 0, trust: 50, grievance: 25, mobilization: 55, leverage: 65, demands: ['индексация зарплат', 'защита занятости'] },
