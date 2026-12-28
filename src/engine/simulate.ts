@@ -4,6 +4,7 @@ import {
   BondIssue, CouponFrequency,
 } from './types';
 import { createRng, RNG } from './rng';
+import { updateSocietyAndElites } from './society';
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 const freqToQuarters = (f: CouponFrequency): number =>
@@ -420,26 +421,41 @@ function updateDebtAggregates(state: WorldState): void {
   state.debt.couponsDueNextQuarter = couponsNext;
 }
 
-function updateMacroAndFiscal(
-  state: WorldState,
-  bondRes: ReturnType<typeof processBonds>,
-  rng: RNG,
-  log: string[],
-) {
-  const m = state.macro;
-  const f = state.fiscal;
-  const mon = state.monetary;
+export function simulateQuarter(state: WorldState, decisions: Decisions): QuarterResult {
+  const next: WorldState = JSON.parse(JSON.stringify(state));
+  const rng = createRng(next.seed + next.quarter * 7919);
+  const log: string[] = [];
 
-  const prevInflation = m.inflation;
-  const prevGdp = m.gdpReal;
-  const prevBalance = f.balance;
-  const prevGdpGap = m.gdpGap;
+  const prevInflation = next.macro.inflation;
+  const prevGdp = next.macro.gdpReal;
+  const prevBalance = next.fiscal.balance;
+  const prevGdpGap = next.macro.gdpGap;
+  const prevUnemployment = next.macro.unemployment;
+  const prevRealIncome = next.macro.realIncomeIndex;
+  const prevKeyRate = next.monetary.keyRate;
+  const prevVatRate = next.fiscal.vatRate;
+  const prevProfitTaxRate = next.fiscal.profitTaxRate;
+  const prevSocialSpending = next.fiscal.spending.social;
+  const prevHealthcareSpending = next.fiscal.spending.healthcare;
+  const prevEducationSpending = next.fiscal.spending.education;
+  const prevDefenseSpending = next.fiscal.spending.defense;
+  const prevInfrastructureSpending = next.fiscal.spending.infrastructure;
+  const prevSubsidies = next.fiscal.spending.subsidies;
+  const prevExchangeRate = next.macro.exchangeRate;
+
+  applyDecisions(next, decisions, log);
+  const bondRes = processBonds(next, decisions, log);
+  updateGoldAndReserves(next, decisions, rng, log);
+
+  const m = next.macro;
+  const f = next.fiscal;
+  const mon = next.monetary;
 
   const bankSpread =
     0.015 +
     0.3 * f.riskPremium +
     0.2 * m.inflationExpectations +
-    0.1 * (state.society.socialTension / 100) +
+    0.1 * (next.society.socialTension / 100) +
     0.1 * Math.abs(m.gdpGap) +
     0.25 * mon.reserveRequirement -
     0.01 * (mon.cbIndependence / 100 - 0.5);
@@ -447,7 +463,7 @@ function updateMacroAndFiscal(
 
   const gdp = m.gdpReal;
   const informal = clamp(m.informalShare, 0, 0.8);
-  const comps = Object.values(state.firms).map((x) => x.taxCompliance);
+  const comps = Object.values(next.firms).map((x) => x.taxCompliance);
   const avgCompliance = comps.length ? comps.reduce((a, b) => a + b, 0) / comps.length : 0.85;
 
   const vatRev = gdp * m.consumptionShare * f.vatRate * (1 - informal * 0.8) * avgCompliance;
@@ -465,7 +481,8 @@ function updateMacroAndFiscal(
     f.spending.education +
     f.spending.infrastructure +
     f.spending.defense +
-    f.spending.subsidies;
+    f.spending.subsidies +
+    f.spending.agitation;
 
   f.spending.debtService =
     bondRes.couponsPaidLocal + bondRes.principalPaidLocal + bondRes.localBuybackCost;
@@ -487,12 +504,12 @@ function updateMacroAndFiscal(
   f.expensesTotal = expensesBeforePrint;
   f.balance = f.revenuesTotal - f.expensesTotal;
 
-  const indGap = independenceGap(state);
+  const indGap = independenceGap(next);
   f.riskPremium = clamp(
     0.01 +
-      0.6 * Math.max(0, state.debt.debtToGdp - 0.4) +
+      0.6 * Math.max(0, next.debt.debtToGdp - 0.4) +
       0.5 * m.inflation +
-      0.001 * state.society.socialTension +
+      0.001 * next.society.socialTension +
       0.04 * indGap,
     0.005,
     0.4,
@@ -512,12 +529,10 @@ function updateMacroAndFiscal(
 
   const productivityGain = 0.002;
   m.productivity *= 1 + productivityGain;
-  const prevPotential = m.gdpPotential;
   m.gdpPotential *= 1 + 0.0015;
 
   const fxAnnualDepreciation = ((m.exchangeRate - 50) / 50) * 0.1;
 
-  const infExpectComp = m.inflationExpectations - prevInflation; // изменение ожиданий
   const infGapComp = 1.5 * m.gdpGap;
   const infRateComp = 0.5 * (mon.creditRate - 0.10);
   const infIndComp = 0.3 * indGap;
@@ -541,7 +556,6 @@ function updateMacroAndFiscal(
   m.inflationExpectations = newExpectations;
   m.inflation = newInflation;
 
-  const usdReserves = reservesUsd(state);
   const rateDiff = (m.inflation - USD_INFLATION) / 4;
   const carry = -0.15 * ((mon.keyRate - m.inflationExpectations) / 4);
   const riskFx = 0.3 * (f.riskPremium - 0.02);
@@ -561,61 +575,34 @@ function updateMacroAndFiscal(
     0.65,
   );
   m.informalShare = clamp(0.9 * m.informalShare + 0.1 * targetInformal, 0.05, 0.65);
-  m.reserves = usdReserves * m.exchangeRate;
+  m.reserves = reservesUsd(next) * m.exchangeRate;
 
-  updateDebtAggregates(state);
+  updateDebtAggregates(next);
 
-  // Explain: все компоненты в одних единицах с delta
-  const inflationComponents: ExplanationItem[] = [
-    { label: 'ожидания (сдвиг)', value: (infDeltaExpectations + prevInflation) * 100 },
-    { label: 'перегрев спроса', value: infGapComp * 100 },
-    { label: 'стоимость кредита', value: infRateComp * 100 },
-    { label: 'независимость ЦБ', value: infIndComp * 100 },
-    { label: 'эмиссия', value: infPrintComp * 100 },
-    { label: 'производительность', value: infProdComp * 100 },
-    { label: 'курсовой эффект', value: infFxComp * 100 },
-  ];
-
-  const gdpPotentialDelta = m.gdpPotential * (1 + m.gdpGap) - prevPotential * (1 + prevGdpGap);
-  const gdpGapEffect = m.gdpPotential * (m.gdpGap - prevGdpGap);
-  const gdpComponents: ExplanationItem[] = [
-    { label: 'рост потенциала', value: gdpPotentialDelta - gdpGapEffect },
-    { label: 'изменение разрыва', value: gdpGapEffect },
-  ];
-
-  const balanceComponents: ExplanationItem[] = [
-    { label: 'налоговые доходы', value: taxRevenues - (prevBalance >= 0 ? 0 : 0) },
-    { label: 'расходы', value: -expensesBeforePrint },
-    { label: 'эмиссия', value: printed },
-  ];
-
-  return {
-    prevInflation,
-    prevGdp,
-    prevBalance,
-    inflationComponents,
-    gdpComponents,
-    balanceComponents,
-  };
-}
-
-export function simulateQuarter(state: WorldState, decisions: Decisions): QuarterResult {
-  const next: WorldState = JSON.parse(JSON.stringify(state));
-  const rng = createRng(next.seed + next.quarter * 7919);
-  const log: string[] = [];
-
-  applyDecisions(next, decisions, log);
-  const bondRes = processBonds(next, decisions, log);
-  updateGoldAndReserves(next, decisions, rng, log);
-
-  const {
-    prevInflation,
-    prevGdp,
-    prevBalance,
-    inflationComponents,
-    gdpComponents,
-    balanceComponents,
-  } = updateMacroAndFiscal(next, bondRes, rng, log);
+  // Обновление общества и элит
+  updateSocietyAndElites(
+    next,
+    decisions,
+    rng,
+    {
+      prevInflation,
+      prevUnemployment,
+      prevRealIncome,
+      prevGdpGap,
+      prevKeyRate,
+      prevVatRate,
+      prevProfitTaxRate,
+      prevSocialSpending,
+      prevHealthcareSpending,
+      prevEducationSpending,
+      prevDefenseSpending,
+      prevInfrastructureSpending,
+      prevSubsidies,
+      prevExchangeRate,
+      printedMoney: printed,
+    },
+    log,
+  );
 
   next.history.push({
     quarter: next.quarter,
@@ -628,6 +615,29 @@ export function simulateQuarter(state: WorldState, decisions: Decisions): Quarte
   });
 
   next.quarter += 1;
+
+  const inflationComponents: ExplanationItem[] = [
+    { label: 'ожидания (сдвиг)', value: (infDeltaExpectations + prevInflation) * 100 },
+    { label: 'перегрев спроса', value: infGapComp * 100 },
+    { label: 'стоимость кредита', value: infRateComp * 100 },
+    { label: 'независимость ЦБ', value: infIndComp * 100 },
+    { label: 'эмиссия', value: infPrintComp * 100 },
+    { label: 'производительность', value: infProdComp * 100 },
+    { label: 'курсовой эффект', value: infFxComp * 100 },
+  ];
+
+  const gdpPotentialDelta = m.gdpPotential * (1 + m.gdpGap) - (m.gdpPotential / 1.0015) * (1 + prevGdpGap);
+  const gdpGapEffect = m.gdpPotential * (m.gdpGap - prevGdpGap);
+  const gdpComponents: ExplanationItem[] = [
+    { label: 'рост потенциала', value: gdpPotentialDelta - gdpGapEffect },
+    { label: 'изменение разрыва', value: gdpGapEffect },
+  ];
+
+  const balanceComponents: ExplanationItem[] = [
+    { label: 'налоговые доходы', value: taxRevenues },
+    { label: 'расходы', value: -expensesBeforePrint },
+    { label: 'эмиссия', value: printed },
+  ];
 
   const explanations: Explanation[] = [
     {
@@ -647,6 +657,15 @@ export function simulateQuarter(state: WorldState, decisions: Decisions): Quarte
       delta: next.fiscal.balance - prevBalance,
       unit: 'bn',
       components: balanceComponents,
+    },
+    {
+      metric: 'approval',
+      delta: next.society.approval,
+      unit: 'pct',
+      components: [
+        { label: 'взвешенное доверие страт', value: next.society.approval },
+        { label: 'соц. напряжение', value: -next.society.socialTension * 0.2 },
+      ],
     },
   ];
 
