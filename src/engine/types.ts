@@ -14,20 +14,20 @@ export type EliteId =
   | 'technocrats' | 'foreign_capital';
 
 export interface MacroState {
-  gdpReal: number;               // квартальный ВВП, млрд тгр
-  gdpPotential: number;          // квартальный потенциальный ВВП
-  gdpGap: number;                // разрыв выпуска (доля)
-  inflation: number;             // годовая доля
-  inflationExpectations: number; // годовая доля
-  unemployment: number;          // доля рабочей силы
-  realIncomeIndex: number;       // база 100
-  productivity: number;          // индекс, база 100
-  investmentShare: number;       // доля ВВП
-  consumptionShare: number;      // доля ВВП
-  exchangeRate: number;          // тгр за 1 USD
-  reserves: number;              // суммарные ЗВР (FX + золото), млрд тгр
-  informalShare: number;         // доля теневой экономики
-  corruption: number;            // 0..100
+  gdpReal: number;
+  gdpPotential: number;
+  gdpGap: number;
+  inflation: number;
+  inflationExpectations: number;
+  unemployment: number;
+  realIncomeIndex: number;
+  productivity: number;
+  investmentShare: number;
+  consumptionShare: number;
+  exchangeRate: number;
+  reserves: number;
+  informalShare: number;
+  corruption: number;
 }
 
 export interface FiscalState {
@@ -45,13 +45,14 @@ export interface FiscalState {
     infrastructure: number;
     defense: number;
     subsidies: number;
+    agitation: number;          // бюджет агитационных кампаний за квартал
     debtService: number;
   };
 
   revenuesTotal: number;
   expensesTotal: number;
   balance: number;
-  riskPremium: number;           // годовая доля
+  riskPremium: number;
   stabilizingFund: number;
 }
 
@@ -107,13 +108,13 @@ export interface MonetaryState {
 }
 
 export interface ReservesState {
-  fxUsd: number;               // млрд USD
-  goldOzMln: number;           // млн тройских унций
-  goldPriceUsd: number;        // USD за унцию
-  goldStorageCost: number;     // годовая доля (0.002)
-  goldSpread: number;          // доля комиссии/спреда (0.015)
-  maxGoldTradeUsd: number;     // лимит сделки за квартал, млрд USD
-  lastGoldChangePct: number;   // изменение цены за прошлый квартал (доля)
+  fxUsd: number;
+  goldOzMln: number;
+  goldPriceUsd: number;
+  goldStorageCost: number;
+  goldSpread: number;
+  maxGoldTradeUsd: number;
+  lastGoldChangePct: number;
 }
 
 export interface FirmState {
@@ -165,6 +166,8 @@ export interface SocietyState {
   approval: number;
   socialTension: number;
   politicalCapital: number;
+  propagandaFatigue: number;       // накопленная усталость от агитации (0..100)
+  lastTurnEvents: string[];        // короткие теги событий/реакций для UI
 }
 
 export interface WorldState {
@@ -193,22 +196,31 @@ export interface HistoryPoint {
 
 export interface BondIssuance {
   currency: BondCurrency;
-  amount: number;              // номинал, млрд в валюте выпуска
-  maturityYears: number;       // 1..20
+  amount: number;
+  maturityYears: number;
   couponType: CouponType;
-  couponRate?: number;         // для fixed
-  couponSpread?: number;       // для floater
+  couponRate?: number;
+  couponSpread?: number;
   couponFrequency: CouponFrequency;
 }
 
 export interface BondBuyback {
   bondId: string;
-  amount?: number;             // номинал к откупу; если не задано — максимум 7%
+  amount?: number;
 }
 
 export interface GoldTradeDecision {
   action: 'buy' | 'sell';
-  amountUsd: number;           // млрд USD (рыночная стоимость без спреда)
+  amountUsd: number;
+}
+
+export type AgitationTargetType = 'all_society' | 'stratum' | 'elite' | 'investors';
+
+export interface AgitationCampaign {
+  targetType: AgitationTargetType;
+  targetId?: string;          // StratumId / EliteId для точечной кампании
+  budget: number;             // млрд тгр за квартал
+  channel?: 'media' | 'direct' | 'official';
 }
 
 export interface FirmAction {
@@ -227,7 +239,7 @@ export interface Decisions {
   exportTariffRate?: number;
   importTariffRate?: number;
   spending?: Partial<FiscalState['spending']>;
-  useStabilizingFund?: number; // + пополнить, - потратить
+  useStabilizingFund?: number;
 
   bondIssuances?: BondIssuance[];
   bondBuybacks?: BondBuyback[];
@@ -241,7 +253,7 @@ export interface Decisions {
 
   firmActions?: FirmAction[];
 
-  propagandaIntensity?: number;
+  agitationCampaigns?: AgitationCampaign[];
   antiCorruptionDrive?: number;
   repressionLevel?: number;
 }
