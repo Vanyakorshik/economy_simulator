@@ -1,16 +1,16 @@
 // src/engine/simulate.ts
 import {
   WorldState, Decisions, QuarterResult, Explanation, ExplanationItem,
-  BondIssue, BondIssuance, CouponFrequency, DebtState, ReservesState,
+  BondIssue, CouponFrequency,
 } from './types';
-import { createRng } from './rng';
+import { createRng, RNG } from './rng';
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 const freqToQuarters = (f: CouponFrequency): number =>
   f === 'quarterly' ? 1 : f === 'semiannual' ? 2 : 4;
 
-const USD_INFLATION = 0.025; // годовая инфляция доллара
-const USD_BASE_RATE = 0.045; // безрисковая ставка в USD (годовая)
+const USD_INFLATION = 0.025;
+const USD_BASE_RATE = 0.045;
 
 function independenceGap(state: WorldState): number {
   return Math.max(0, (50 - state.monetary.cbIndependence) / 100);
@@ -33,11 +33,7 @@ function termPremium(years: number): number {
 }
 
 function requiredYieldLocal(state: WorldState, years: number): number {
-  return clamp(
-    state.monetary.keyRate + termPremium(years) + countryRisk(state),
-    0,
-    0.9,
-  );
+  return clamp(state.monetary.keyRate + termPremium(years) + countryRisk(state), 0, 0.9);
 }
 
 function reservesUsd(state: WorldState): number {
@@ -47,26 +43,15 @@ function reservesUsd(state: WorldState): number {
 
 function requiredYieldUsd(state: WorldState, years: number): number {
   const fxRisk = state.macro.reserves < 400 ? 0.03 : 0.01;
-  return clamp(
-    USD_BASE_RATE + 0.0015 * years + countryRisk(state) * 0.7 + fxRisk,
-    0.02,
-    0.6,
-  );
+  return clamp(USD_BASE_RATE + 0.0015 * years + countryRisk(state) * 0.7 + fxRisk, 0.02, 0.6);
 }
 
 function computeCapacities(state: WorldState): { local: number; usd: number } {
   const conf =
     (0.6 + 0.4 * (state.society.approval / 100)) *
     (0.7 + 0.3 * (state.monetary.cbIndependence / 100));
-  const debtHeadroom = Math.max(
-    0.2,
-    1 - Math.max(0, state.debt.debtToGdp - 0.35) / 0.6,
-  );
-  const local = Math.max(
-    50,
-    0.05 * state.macro.gdpReal * conf * debtHeadroom,
-  );
-
+  const debtHeadroom = Math.max(0.2, 1 - Math.max(0, state.debt.debtToGdp - 0.35) / 0.6);
+  const local = Math.max(50, 0.05 * state.macro.gdpReal * conf * debtHeadroom);
   const resFactor = Math.max(0.3, Math.min(2, reservesUsd(state) / 30));
   const usd = Math.max(2, 12 * resFactor * conf * debtHeadroom);
   return { local, usd };
@@ -107,7 +92,6 @@ function applyDecisions(state: WorldState, d: Decisions, log: string[]): void {
   }
 
   if (d.fxIntervention !== undefined && d.fxIntervention !== 0) {
-    // + покупка валюты ЦБ (тратим тгр / пополняем резервы), - продажа
     const deltaUsd = d.fxIntervention / state.macro.exchangeRate;
     if (deltaUsd > 0 && state.reservesState.fxUsd >= deltaUsd * 0.9) {
       state.reservesState.fxUsd += deltaUsd;
@@ -119,7 +103,6 @@ function applyDecisions(state: WorldState, d: Decisions, log: string[]): void {
     }
   }
 
-  // Фирмы: субсидии/штрафы (упрощённо)
   if (d.firmActions) {
     for (const act of d.firmActions) {
       const firm = state.firms[act.firmId];
@@ -137,11 +120,7 @@ function applyDecisions(state: WorldState, d: Decisions, log: string[]): void {
   }
 }
 
-function bondMarketPriceFactor(
-  bond: BondIssue,
-  state: WorldState,
-  buybackYield: number,
-): number {
+function bondMarketPriceFactor(bond: BondIssue, state: WorldState, buybackYield: number): number {
   const yearsRem = Math.max(0.25, (bond.maturityQuarter - state.quarter + 1) / 4);
   if (bond.couponType === 'discount') {
     return 1 / Math.pow(1 + buybackYield, yearsRem);
@@ -150,9 +129,7 @@ function bondMarketPriceFactor(
   const periods = Math.max(1, Math.round(yearsRem * (4 / freqQ)));
   const periodRate = buybackYield * (freqQ / 4);
   const annualCoupon =
-    bond.couponType === 'fixed'
-      ? bond.couponRate
-      : state.monetary.keyRate + bond.couponSpread;
+    bond.couponType === 'fixed' ? bond.couponRate : state.monetary.keyRate + bond.couponSpread;
   const couponPay = annualCoupon * (freqQ / 4);
 
   let pv = 0;
@@ -163,18 +140,7 @@ function bondMarketPriceFactor(
   return pv;
 }
 
-function processBonds(
-  state: WorldState,
-  d: Decisions,
-  log: string[],
-): {
-  couponsPaidLocal: number;
-  principalPaidLocal: number;
-  localIssuanceProceeds: number;
-  localBuybackCost: number;
-  usdIssuanceProceeds: number;
-  usdBuybackCost: number;
-} {
+function processBonds(state: WorldState, d: Decisions, log: string[]) {
   let couponsPaidLocal = 0;
   let principalPaidLocal = 0;
   let localIssuanceProceeds = 0;
@@ -185,15 +151,12 @@ function processBonds(
   const q = state.quarter;
   const fx = state.macro.exchangeRate;
 
-  // Сброс счётчиков откупа за квартал
   for (const b of state.debt.bonds) b.boughtBackThisQuarter = 0;
 
-  // 1. Купоны и погашения по существующим выпускам
   for (const b of state.debt.bonds) {
     if (b.status !== 'active') continue;
-    if (b.issuedQuarter === q) continue; // только что выпущенные не платят в тот же квартал
+    if (b.issuedQuarter === q) continue;
 
-    // Погашение
     if (b.maturityQuarter === q) {
       const payLocal = b.currency === 'usd' ? b.remainingPrincipal * fx : b.remainingPrincipal;
       principalPaidLocal += payLocal;
@@ -206,13 +169,10 @@ function processBonds(
       continue;
     }
 
-    // Купон
     if (b.couponType !== 'discount' && b.nextCouponQuarter === q) {
       const freqQ = freqToQuarters(b.couponFrequency);
       const annualRate =
-        b.couponType === 'fixed'
-          ? b.couponRate
-          : state.monetary.keyRate + b.couponSpread;
+        b.couponType === 'fixed' ? b.couponRate : state.monetary.keyRate + b.couponSpread;
       const pay = b.remainingPrincipal * annualRate * (freqQ / 4);
       const payLocal = b.currency === 'usd' ? pay * fx : pay;
       couponsPaidLocal += payLocal;
@@ -225,7 +185,6 @@ function processBonds(
     }
   }
 
-  // 2. Откупы (до новых выпусков, но после купонов)
   if (d.bondBuybacks?.length) {
     for (const bb of d.bondBuybacks) {
       const b = state.debt.bonds.find((x) => x.id === bb.bondId && x.status === 'active');
@@ -267,7 +226,6 @@ function processBonds(
     }
   }
 
-  // 3. Новые выпуски
   const capBefore = computeCapacities(state);
   let remCapLocal = capBefore.local;
   let remCapUsd = capBefore.usd;
@@ -293,16 +251,13 @@ function processBonds(
       let couponRate = 0;
       let couponSpread = 0;
       if (iss.couponType === 'fixed') {
-        couponRate = iss.couponRate ?? yieldBase;
-        couponRate = clamp(couponRate, 0, 1);
+        couponRate = clamp(iss.couponRate ?? yieldBase, 0, 1);
       } else if (iss.couponType === 'floater') {
-        couponSpread =
-          iss.couponSpread ?? Math.max(0, yieldBase - state.monetary.keyRate);
+        couponSpread = iss.couponSpread ?? Math.max(0, yieldBase - state.monetary.keyRate);
       }
 
       const freqQ = freqToQuarters(iss.couponFrequency);
-      const nextCouponQuarter =
-        iss.couponType === 'discount' ? maturityQuarter + 999 : qNow + freqQ;
+      const nextCouponQuarter = iss.couponType === 'discount' ? maturityQuarter + 999 : qNow + freqQ;
 
       const seq = isUsd ? state.debt.nextUsdSeq : state.debt.nextLocalSeq;
       const id = isUsd
@@ -353,7 +308,6 @@ function processBonds(
     }
   }
 
-  // Сохраняем остатки ёмкости для UI следующего хода
   state.debt.capacityLocalThisQuarter = Math.max(0, remCapLocal);
   state.debt.capacityUsdThisQuarter = Math.max(0, remCapUsd);
 
@@ -367,11 +321,10 @@ function processBonds(
   };
 }
 
-function updateGoldAndReserves(state: WorldState, d: Decisions, rng: () => number, log: string[]): void {
+function updateGoldAndReserves(state: WorldState, d: Decisions, rng: RNG, log: string[]): void {
   const rs = state.reservesState;
   const oldPrice = rs.goldPriceUsd;
 
-  // 1. Сделка игрока по текущей цене (до случайного изменения цены)
   if (d.goldTrade && d.goldTrade.amountUsd > 0) {
     const action = d.goldTrade.action;
     let amountUsd = Math.min(d.goldTrade.amountUsd, rs.maxGoldTradeUsd);
@@ -403,8 +356,7 @@ function updateGoldAndReserves(state: WorldState, d: Decisions, rng: () => numbe
     }
   }
 
-  // 2. Эволюция цены золота (дрейф ~ инфляция USD + волатильность + кризисные скачки)
-  const z = (rng() + rng() + rng() + rng() - 2) * Math.sqrt(3);
+  const z = (rng.next() + rng.next() + rng.next() + rng.next() - 2) * Math.sqrt(3);
   const tension = state.society.socialTension;
   const debtStress = Math.max(0, state.debt.debtToGdp - 0.55);
   const inflationStress = Math.max(0, state.macro.inflation - 0.12);
@@ -412,31 +364,22 @@ function updateGoldAndReserves(state: WorldState, d: Decisions, rng: () => numbe
   const volQ = 0.06 + (tension > 60 ? 0.03 : 0) + (debtStress > 0 ? 0.03 : 0);
   let change = USD_INFLATION / 4 + volQ * z;
 
-  const crisisProb = clamp(
-    (tension - 55) / 250 + debtStress * 0.5 + inflationStress * 0.8,
-    0,
-    0.35,
-  );
-  if (rng() < crisisProb) {
-    const jump = 0.06 + rng() * 0.19;
+  const crisisProb = clamp((tension - 55) / 250 + debtStress * 0.5 + inflationStress * 0.8, 0, 0.35);
+  if (rng.chance(crisisProb)) {
+    const jump = 0.06 + rng.next() * 0.19;
     change += jump;
     log.push(`Золото: кризисный скачок +${(jump * 100).toFixed(1)}%.`);
-  } else if (rng() < 0.03) {
-    const drop = 0.04 + rng() * 0.08;
+  } else if (rng.chance(0.03)) {
+    const drop = 0.04 + rng.next() * 0.08;
     change -= drop;
   }
 
   rs.goldPriceUsd = clamp(rs.goldPriceUsd * (1 + change), 300, 20_000);
   rs.lastGoldChangePct = (rs.goldPriceUsd - oldPrice) / oldPrice;
 
-  // 3. Стоимость хранения (списываем из fxUsd)
   const goldUsdVal = (rs.goldOzMln * rs.goldPriceUsd) / 1000;
   const storageFeeUsd = (goldUsdVal * rs.goldStorageCost) / 4;
-  if (rs.fxUsd >= storageFeeUsd) {
-    rs.fxUsd -= storageFeeUsd;
-  } else {
-    rs.fxUsd = 0;
-  }
+  rs.fxUsd = Math.max(0, rs.fxUsd - storageFeeUsd);
 }
 
 function updateDebtAggregates(state: WorldState): void {
@@ -458,9 +401,7 @@ function updateDebtAggregates(state: WorldState): void {
     if (b.couponType !== 'discount' && b.nextCouponQuarter === qNext) {
       const freqQ = freqToQuarters(b.couponFrequency);
       const annualRate =
-        b.couponType === 'fixed'
-          ? b.couponRate
-          : state.monetary.keyRate + b.couponSpread;
+        b.couponType === 'fixed' ? b.couponRate : state.monetary.keyRate + b.couponSpread;
       const pay = b.remainingPrincipal * annualRate * (freqQ / 4);
       couponsNext += b.currency === 'usd' ? pay * fx : pay;
     }
@@ -482,17 +423,18 @@ function updateDebtAggregates(state: WorldState): void {
 function updateMacroAndFiscal(
   state: WorldState,
   bondRes: ReturnType<typeof processBonds>,
+  rng: RNG,
   log: string[],
-): {
-  inflationComponents: ExplanationItem[];
-  gdpComponents: ExplanationItem[];
-  balanceComponents: ExplanationItem[];
-} {
+) {
   const m = state.macro;
   const f = state.fiscal;
   const mon = state.monetary;
 
-  // 1. Банковский спред и ставка по кредитам
+  const prevInflation = m.inflation;
+  const prevGdp = m.gdpReal;
+  const prevBalance = f.balance;
+  const prevGdpGap = m.gdpGap;
+
   const bankSpread =
     0.015 +
     0.3 * f.riskPremium +
@@ -503,7 +445,6 @@ function updateMacroAndFiscal(
     0.01 * (mon.cbIndependence / 100 - 0.5);
   mon.creditRate = clamp(mon.keyRate + bankSpread, 0, 3.5);
 
-  // 2. Бюджет: доходы (квартальные, млрд тгр)
   const gdp = m.gdpReal;
   const informal = clamp(m.informalShare, 0, 0.8);
   const comps = Object.values(state.firms).map((x) => x.taxCompliance);
@@ -518,7 +459,6 @@ function updateMacroAndFiscal(
 
   const taxRevenues = vatRev + incomeRev + profitRev + propertyRev + importRev + exportRev;
 
-  // 3. Расходы
   const spendSum =
     f.spending.social +
     f.spending.healthcare +
@@ -532,18 +472,13 @@ function updateMacroAndFiscal(
 
   const expensesBeforePrint = spendSum + f.spending.debtService;
 
-  // 4. Стабфонд, дефицит, печать
-  let stabDelta =
-    taxRevenues +
-    bondRes.localIssuanceProceeds -
-    expensesBeforePrint;
+  const stabDelta = taxRevenues + bondRes.localIssuanceProceeds - expensesBeforePrint;
   f.stabilizingFund += stabDelta;
 
   let printed = 0;
   if (f.stabilizingFund < 0) {
     printed = -f.stabilizingFund;
     f.stabilizingFund = 0;
-    // Печать денег бьёт по независимости ЦБ и ожиданиям
     mon.cbIndependence = clamp(mon.cbIndependence - Math.min(15, printed / 50), 0, 100);
     log.push(`Дефицит покрыт эмиссией: напечатано ${printed.toFixed(1)} млрд тгр.`);
   }
@@ -552,7 +487,6 @@ function updateMacroAndFiscal(
   f.expensesTotal = expensesBeforePrint;
   f.balance = f.revenuesTotal - f.expensesTotal;
 
-  // 5. Риск-премия
   const indGap = independenceGap(state);
   f.riskPremium = clamp(
     0.01 +
@@ -564,7 +498,6 @@ function updateMacroAndFiscal(
     0.4,
   );
 
-  // 6. ВВП и разрыв выпуска
   const oldGap = m.gdpGap;
   const realRate = mon.keyRate - m.inflationExpectations;
   const deltaSpend = printed > 0 ? printed / m.gdpPotential : 0;
@@ -579,89 +512,91 @@ function updateMacroAndFiscal(
 
   const productivityGain = 0.002;
   m.productivity *= 1 + productivityGain;
+  const prevPotential = m.gdpPotential;
   m.gdpPotential *= 1 + 0.0015;
 
-  // 7. Инфляция (годовая доля)
-  const fxAnnualDepreciation =
-    ((m.exchangeRate - 50) / 50) * 0.1; // грубый прокси, уточним позже
+  const fxAnnualDepreciation = ((m.exchangeRate - 50) / 50) * 0.1;
 
+  const infExpectComp = m.inflationExpectations - prevInflation; // изменение ожиданий
   const infGapComp = 1.5 * m.gdpGap;
   const infRateComp = 0.5 * (mon.creditRate - 0.10);
-  const infExpectComp = m.inflationExpectations;
   const infIndComp = 0.3 * indGap;
-  const infPrintComp = printed > 0 ? Math.min(0.15, printed / m.gdpReal * 0.5) : 0;
+  const infPrintComp = printed > 0 ? Math.min(0.15, (printed / m.gdpReal) * 0.5) : 0;
   const infProdComp = -0.2 * productivityGain;
+  const infFxComp = fxAnnualDepreciation;
 
-  const newInflation = clamp(
-    infExpectComp +
-      infGapComp +
-      infRateComp +
-      infIndComp +
-      infPrintComp +
-      infProdComp +
-      fxAnnualDepreciation,
-    -0.05,
-    2.0,
-  );
+  const inflationTarget =
+    m.inflationExpectations +
+    infGapComp +
+    infRateComp +
+    infIndComp +
+    infPrintComp +
+    infProdComp +
+    infFxComp;
 
-  m.inflationExpectations = clamp(0.75 * m.inflationExpectations + 0.25 * newInflation, 0, 1.5);
+  const newInflation = clamp(inflationTarget, -0.05, 2.0);
+  const newExpectations = clamp(0.75 * m.inflationExpectations + 0.25 * newInflation, 0, 1.5);
+
+  const infDeltaExpectations = newExpectations - m.inflationExpectations;
+  m.inflationExpectations = newExpectations;
   m.inflation = newInflation;
 
-  // 8. Курс валюты
   const usdReserves = reservesUsd(state);
-  const fxNoise = (Math.random() - 0.5) * 0.02; // заменим на rng ниже, но оставим предсказуемым?
-  // используем детерминированный шок через seed квартала
   const rateDiff = (m.inflation - USD_INFLATION) / 4;
   const carry = -0.15 * ((mon.keyRate - m.inflationExpectations) / 4);
   const riskFx = 0.3 * (f.riskPremium - 0.02);
-  const fxChange = clamp(rateDiff + carry + riskFx, -0.15, 0.25);
+  const fxNoise = (rng.next() - 0.5) * 0.01;
+  const fxChange = clamp(rateDiff + carry + riskFx + fxNoise, -0.15, 0.25);
   m.exchangeRate = clamp(m.exchangeRate * (1 + fxChange), 5, 1000);
 
-  // 9. Безработица (Оукен)
   const deltaGap = m.gdpGap - oldGap;
   m.unemployment = clamp(m.unemployment - 0.35 * deltaGap + 0.005, 0.01, 0.35);
 
-  // 10. Реальные доходы (индекс)
   const quarterlyRealIncomeChange = (m.gdpGap * 0.4 - newInflation / 4) / 100;
   m.realIncomeIndex = Math.max(20, m.realIncomeIndex * (1 + quarterlyRealIncomeChange));
 
-  // 11. Теневая экономика и коррупция
   const targetInformal = clamp(
     0.15 + 0.6 * Math.max(0, f.vatRate - 0.15) + 0.3 * Math.max(0, m.inflation - 0.1),
     0.05,
     0.65,
   );
   m.informalShare = clamp(0.9 * m.informalShare + 0.1 * targetInformal, 0.05, 0.65);
-
-  // 12. Пересчёт резервов в тгр
   m.reserves = usdReserves * m.exchangeRate;
 
-  // 13. Обновление агрегатов долга
   updateDebtAggregates(state);
 
-  // Explain-компоненты
+  // Explain: все компоненты в одних единицах с delta
   const inflationComponents: ExplanationItem[] = [
-    { label: 'ожидания', value: infExpectComp },
-    { label: 'перегрев спроса', value: infGapComp },
-    { label: 'стоимость кредита', value: infRateComp },
-    { label: 'независимость ЦБ', value: infIndComp },
-    { label: 'эмиссия', value: infPrintComp },
-    { label: 'производительность', value: infProdComp },
+    { label: 'ожидания (сдвиг)', value: (infDeltaExpectations + prevInflation) * 100 },
+    { label: 'перегрев спроса', value: infGapComp * 100 },
+    { label: 'стоимость кредита', value: infRateComp * 100 },
+    { label: 'независимость ЦБ', value: infIndComp * 100 },
+    { label: 'эмиссия', value: infPrintComp * 100 },
+    { label: 'производительность', value: infProdComp * 100 },
+    { label: 'курсовой эффект', value: infFxComp * 100 },
   ];
 
+  const gdpPotentialDelta = m.gdpPotential * (1 + m.gdpGap) - prevPotential * (1 + prevGdpGap);
+  const gdpGapEffect = m.gdpPotential * (m.gdpGap - prevGdpGap);
   const gdpComponents: ExplanationItem[] = [
-    { label: 'разрыв выпуска', value: m.gdpGap - oldGap },
-    { label: 'потенциал', value: (m.gdpPotential / (m.gdpPotential / (1 + 0.0015)) - 1) },
+    { label: 'рост потенциала', value: gdpPotentialDelta - gdpGapEffect },
+    { label: 'изменение разрыва', value: gdpGapEffect },
   ];
 
   const balanceComponents: ExplanationItem[] = [
-    { label: 'налоговые доходы', value: taxRevenues },
+    { label: 'налоговые доходы', value: taxRevenues - (prevBalance >= 0 ? 0 : 0) },
     { label: 'расходы', value: -expensesBeforePrint },
-    { label: 'размещение ОФЗ', value: bondRes.localIssuanceProceeds },
     { label: 'эмиссия', value: printed },
   ];
 
-  return { inflationComponents, gdpComponents, balanceComponents };
+  return {
+    prevInflation,
+    prevGdp,
+    prevBalance,
+    inflationComponents,
+    gdpComponents,
+    balanceComponents,
+  };
 }
 
 export function simulateQuarter(state: WorldState, decisions: Decisions): QuarterResult {
@@ -669,20 +604,19 @@ export function simulateQuarter(state: WorldState, decisions: Decisions): Quarte
   const rng = createRng(next.seed + next.quarter * 7919);
   const log: string[] = [];
 
-  // 1. Применить решения
   applyDecisions(next, decisions, log);
-
-  // 2. Облигации и откупы
   const bondRes = processBonds(next, decisions, log);
-
-  // 3. Золото и резервы (сделка по текущей цене, затем эволюция цены)
   updateGoldAndReserves(next, decisions, rng, log);
 
-  // 4. Макро, бюджет, долг
-  const { inflationComponents, gdpComponents, balanceComponents } =
-    updateMacroAndFiscal(next, bondRes, log);
+  const {
+    prevInflation,
+    prevGdp,
+    prevBalance,
+    inflationComponents,
+    gdpComponents,
+    balanceComponents,
+  } = updateMacroAndFiscal(next, bondRes, rng, log);
 
-  // 5. История
   next.history.push({
     quarter: next.quarter,
     gdpReal: next.macro.gdpReal,
@@ -698,28 +632,23 @@ export function simulateQuarter(state: WorldState, decisions: Decisions): Quarte
   const explanations: Explanation[] = [
     {
       metric: 'inflation',
-      delta: next.macro.inflation,
+      delta: (next.macro.inflation - prevInflation) * 100,
       unit: 'pp',
       components: inflationComponents,
     },
     {
       metric: 'gdpReal',
-      delta: next.macro.gdpReal,
+      delta: next.macro.gdpReal - prevGdp,
       unit: 'bn',
       components: gdpComponents,
     },
     {
       metric: 'balance',
-      delta: next.fiscal.balance,
+      delta: next.fiscal.balance - prevBalance,
       unit: 'bn',
       components: balanceComponents,
     },
   ];
 
-  return {
-    state: next,
-    explanations,
-    events: [],
-    log,
-  };
+  return { state: next, explanations, events: [], log };
 }
