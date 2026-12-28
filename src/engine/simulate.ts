@@ -58,6 +58,7 @@ function computeCapacities(state: WorldState): { local: number; usd: number } {
   return { local, usd };
 }
 
+
 function applyDecisions(state: WorldState, d: Decisions, log: string[]): void {
   const f = state.fiscal;
   const m = state.monetary;
@@ -77,6 +78,14 @@ function applyDecisions(state: WorldState, d: Decisions, log: string[]): void {
     }
   }
 
+  // Бюджет агитации в этом же квартале
+  if (d.agitationCampaigns) {
+    const total = d.agitationCampaigns.reduce((acc, c) => acc + Math.max(0, c.budget), 0);
+    f.spending.agitation = total;
+  } else {
+    f.spending.agitation = 0;
+  }
+
   if (d.keyRate !== undefined) m.keyRate = clamp(d.keyRate, 0, 3);
   if (d.reserveRequirement !== undefined) m.reserveRequirement = clamp(d.reserveRequirement, 0, 0.5);
   if (d.qeActive !== undefined) m.qeActive = d.qeActive;
@@ -84,12 +93,8 @@ function applyDecisions(state: WorldState, d: Decisions, log: string[]): void {
 
   if (d.useStabilizingFund !== undefined) {
     const delta = d.useStabilizingFund;
-    if (delta >= 0) {
-      f.stabilizingFund += delta;
-    } else {
-      const take = Math.min(f.stabilizingFund, -delta);
-      f.stabilizingFund -= take;
-    }
+    if (delta >= 0) f.stabilizingFund += delta;
+    else f.stabilizingFund -= Math.min(f.stabilizingFund, -delta);
   }
 
   if (d.fxIntervention !== undefined && d.fxIntervention !== 0) {
