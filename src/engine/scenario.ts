@@ -11,7 +11,7 @@ export const SCENARIO_STABLE: WorldState = {
     gdpReal: 10_000,
     gdpPotential: 10_200,
     gdpGap: -0.02,
-    inflation: 0.06,              // 6% годовых
+    inflation: 0.06,
     inflationExpectations: 0.06,
     unemployment: 0.06,
     realIncomeIndex: 100,
@@ -19,7 +19,7 @@ export const SCENARIO_STABLE: WorldState = {
     investmentShare: 0.20,
     consumptionShare: 0.55,
     exchangeRate: 50,
-    reserves: 1200,
+    reserves: 1400, // (20 fx + 8 gold) * 50
     informalShare: 0.18,
     corruption: 45,
   },
@@ -123,12 +123,22 @@ export const SCENARIO_STABLE: WorldState = {
   },
 
   monetary: {
-    keyRate: 0.14,              // 14% годовых
+    keyRate: 0.14,
     creditRate: 0.18,
     reserveRequirement: 0.04,
     qeActive: false,
     qeVolume: 0,
     cbIndependence: 65,
+  },
+
+  reservesState: {
+    fxUsd: 20,
+    goldOzMln: 4,
+    goldPriceUsd: 2000,
+    goldStorageCost: 0.002,
+    goldSpread: 0.015,
+    maxGoldTradeUsd: 5,
+    lastGoldChangePct: 0,
   },
 
   firms: {
