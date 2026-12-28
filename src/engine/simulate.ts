@@ -1,7 +1,7 @@
 // src/engine/simulate.ts
 import {
   WorldState, Decisions, QuarterResult, Explanation, ExplanationItem,
-  BondIssue, CouponFrequency,
+  BondIssue, CouponFrequency, BondCurrency, CouponType,
 } from './types';
 import { createRng, RNG } from './rng';
 import { updateSocietyAndElites } from './society';
@@ -17,7 +17,7 @@ function independenceGap(state: WorldState): number {
   return Math.max(0, (50 - state.monetary.cbIndependence) / 100);
 }
 
-function countryRisk(state: WorldState): number {
+export function countryRisk(state: WorldState): number {
   return clamp(
     0.015 +
       0.6 * state.macro.inflationExpectations +
@@ -33,21 +33,21 @@ function termPremium(years: number): number {
   return 0.002 * years;
 }
 
-function requiredYieldLocal(state: WorldState, years: number): number {
+export function requiredYieldLocal(state: WorldState, years: number): number {
   return clamp(state.monetary.keyRate + termPremium(years) + countryRisk(state), 0, 0.9);
 }
 
-function reservesUsd(state: WorldState): number {
+export function reservesUsd(state: WorldState): number {
   const r = state.reservesState;
   return r.fxUsd + (r.goldOzMln * r.goldPriceUsd) / 1000;
 }
 
-function requiredYieldUsd(state: WorldState, years: number): number {
+export function requiredYieldUsd(state: WorldState, years: number): number {
   const fxRisk = state.macro.reserves < 400 ? 0.03 : 0.01;
   return clamp(USD_BASE_RATE + 0.0015 * years + countryRisk(state) * 0.7 + fxRisk, 0.02, 0.6);
 }
 
-function computeCapacities(state: WorldState): { local: number; usd: number } {
+export function computeCapacities(state: WorldState): { local: number; usd: number } {
   const conf =
     (0.6 + 0.4 * (state.society.approval / 100)) *
     (0.7 + 0.3 * (state.monetary.cbIndependence / 100));
@@ -58,6 +58,159 @@ function computeCapacities(state: WorldState): { local: number; usd: number } {
   return { local, usd };
 }
 
+export interface IssuanceQuote {
+  requiredYield: number;      // годовая доля
+  baseRemainingCapacity: number;
+  effectiveCapacity: number;  // с учётом купона
+  attractiveness: number;     // 0..1.2
+  estimatedProceeds: number;  // для дисконта/номинала
+}
+
+export function quoteBondIssuance(
+  state: WorldState,
+  params: {
+    currency: BondCurrency;
+    maturityYears: number;
+    couponType: CouponType;
+    couponRatePct?: number;    // % годовых для fixed
+    couponSpreadPct?: number;  // % годовых сверх КС для floater
+  },
+  usedLocalCap = 0,
+  usedUsdCap = 0,
+): IssuanceQuote {
+  const years = clamp(Math.round(params.maturityYears), 1, 20);
+  const isUsd = params.currency === 'usd';
+  const caps = computeCapacities(state);
+  const baseTotal = isUsd ? caps.usd : caps.local;
+  const used = isUsd ? usedUsdCap : usedLocalCap;
+  const baseRemainingCapacity = Math.max(0, baseTotal - used);
+  const requiredYield = isUsd ? requiredYieldUsd(state, years) : requiredYieldLocal(state, years);
+
+  let effCoupon = requiredYield;
+  if (params.couponType === 'fixed') {
+    effCoupon = (params.couponRatePct ?? requiredYield * 100) / 100;
+  } else if (params.couponType === 'floater') {
+    const spread = (params.couponSpreadPct ?? Math.max(0, (requiredYield - state.monetary.keyRate) * 100)) / 100;
+    effCoupon = state.monetary.keyRate + spread;
+  }
+
+  const gap = effCoupon - requiredYield;
+  let attractiveness = 1;
+  if (params.couponType !== 'discount') {
+    if (gap >= 0) {
+      attractiveness = 1 + Math.min(0.25, gap * 1.5);
+    } else {
+      attractiveness = clamp(1 + gap * 6, 0.05, 1);
+    }
+  }
+
+  const effectiveCapacity = Math.max(0, baseRemainingCapacity * attractiveness);
+  const estProceeds =
+    params.couponType === 'discount'
+      ? effectiveCapacity / Math.pow(1 + requiredYield, years)
+      : effectiveCapacity;
+
+  return {
+    requiredYield,
+    baseRemainingCapacity,
+    effectiveCapacity,
+    attractiveness,
+    estimatedProceeds: estProceeds,
+  };
+}
+
+export interface BuybackQuote {
+  maxFace: number;
+  face: number;
+  pricePct: number;       // средняя цена в % от номинала
+  effectiveYieldPct: number; // средняя доходность с учётом порогов
+  totalCost: number;      // в валюте выпуска
+  stepsCrossed: number;
+}
+
+export function bondMarketPriceFactor(
+  bond: BondIssue,
+  state: WorldState,
+  buybackYield: number,
+): number {
+  const yearsRem = Math.max(0.25, (bond.maturityQuarter - state.quarter + 1) / 4);
+  if (bond.couponType === 'discount') {
+    return 1 / Math.pow(1 + buybackYield, yearsRem);
+  }
+  const freqQ = freqToQuarters(bond.couponFrequency);
+  const periods = Math.max(1, Math.round(yearsRem * (4 / freqQ)));
+  const periodRate = buybackYield * (freqQ / 4);
+  const annualCoupon =
+    bond.couponType === 'fixed' ? bond.couponRate : state.monetary.keyRate + bond.couponSpread;
+  const couponPay = annualCoupon * (freqQ / 4);
+
+  let pv = 0;
+  for (let t = 1; t <= periods; t++) {
+    pv += couponPay / Math.pow(1 + periodRate, t);
+  }
+  pv += 1 / Math.pow(1 + periodRate, periods);
+  return pv;
+}
+
+// Пошаговый расчёт откупа: каждые 5% накопленного откупа повышают доходность откупа на +1%
+export function quoteBondBuyback(
+  state: WorldState,
+  bond: BondIssue,
+  requestedFace?: number,
+): BuybackQuote {
+  const maxFace = bond.remainingPrincipal;
+  const face = clamp(requestedFace ?? maxFace, 0, maxFace);
+  if (face <= 0 || bond.faceValueTotal <= 0) {
+    return {
+      maxFace,
+      face: 0,
+      pricePct: 100,
+      effectiveYieldPct: 0,
+      totalCost: 0,
+      stepsCrossed: 0,
+    };
+  }
+
+  const yearsRem = Math.max(0.25, (bond.maturityQuarter - state.quarter + 1) / 4);
+  const baseYield =
+    bond.currency === 'local' ? requiredYieldLocal(state, yearsRem) : requiredYieldUsd(state, yearsRem);
+
+  const stepUnit = bond.faceValueTotal * 0.05;
+  let bought = bond.cumulativeBoughtBack;
+  let remaining = face;
+  let totalCost = 0;
+  let weightedYield = 0;
+
+  // защита от бесконечного цикла
+  let guard = 0;
+  while (remaining > 1e-9 && guard < 500) {
+    guard++;
+    const stepIdx = Math.floor(bought / stepUnit);
+    const nextBoundary = (stepIdx + 1) * stepUnit;
+    const chunk = Math.min(remaining, Math.max(1e-6, nextBoundary - bought));
+    const y = baseYield + 0.01 * stepIdx;
+    const pf = bondMarketPriceFactor(bond, state, y);
+    totalCost += chunk * pf;
+    weightedYield += chunk * y;
+    bought += chunk;
+    remaining -= chunk;
+  }
+
+  const avgPrice = totalCost / face;
+  const avgYield = weightedYield / face;
+  const stepsCrossed =
+    Math.floor((bond.cumulativeBoughtBack + face) / stepUnit) -
+    Math.floor(bond.cumulativeBoughtBack / stepUnit);
+
+  return {
+    maxFace,
+    face,
+    pricePct: avgPrice * 100,
+    effectiveYieldPct: avgYield * 100,
+    totalCost,
+    stepsCrossed,
+  };
+}
 
 function applyDecisions(state: WorldState, d: Decisions, log: string[]): void {
   const f = state.fiscal;
@@ -72,13 +225,12 @@ function applyDecisions(state: WorldState, d: Decisions, log: string[]): void {
 
   if (d.spending) {
     for (const key of Object.keys(d.spending) as (keyof typeof f.spending)[]) {
-      if (key === 'debtService') continue;
+      if (key === 'debtService' || key === 'agitation') continue;
       const val = d.spending[key];
       if (val !== undefined) f.spending[key] = Math.max(0, val);
     }
   }
 
-  // Бюджет агитации в этом же квартале
   if (d.agitationCampaigns) {
     const total = d.agitationCampaigns.reduce((acc, c) => acc + Math.max(0, c.budget), 0);
     f.spending.agitation = total;
@@ -124,26 +276,6 @@ function applyDecisions(state: WorldState, d: Decisions, log: string[]): void {
       }
     }
   }
-}
-
-function bondMarketPriceFactor(bond: BondIssue, state: WorldState, buybackYield: number): number {
-  const yearsRem = Math.max(0.25, (bond.maturityQuarter - state.quarter + 1) / 4);
-  if (bond.couponType === 'discount') {
-    return 1 / Math.pow(1 + buybackYield, yearsRem);
-  }
-  const freqQ = freqToQuarters(bond.couponFrequency);
-  const periods = Math.max(1, Math.round(yearsRem * (4 / freqQ)));
-  const periodRate = buybackYield * (freqQ / 4);
-  const annualCoupon =
-    bond.couponType === 'fixed' ? bond.couponRate : state.monetary.keyRate + bond.couponSpread;
-  const couponPay = annualCoupon * (freqQ / 4);
-
-  let pv = 0;
-  for (let t = 1; t <= periods; t++) {
-    pv += couponPay / Math.pow(1 + periodRate, t);
-  }
-  pv += 1 / Math.pow(1 + periodRate, periods);
-  return pv;
 }
 
 function processBonds(state: WorldState, d: Decisions, log: string[]) {
@@ -198,20 +330,11 @@ function processBonds(state: WorldState, d: Decisions, log: string[]) {
         log.push(`Откуп ${bb.bondId}: выпуск не найден или неактивен.`);
         continue;
       }
-      const maxFace = 0.07 * b.remainingPrincipal;
-      const requested = bb.amount ?? maxFace;
-      const faceAmount = clamp(requested, 0, maxFace);
+      const quote = quoteBondBuyback(state, b, bb.amount);
+      const faceAmount = quote.face;
       if (faceAmount <= 0) continue;
 
-      const yearsRem = Math.max(0.25, (b.maturityQuarter - q + 1) / 4);
-      const baseYield =
-        b.currency === 'local' ? requiredYieldLocal(state, yearsRem) : requiredYieldUsd(state, yearsRem);
-      const penaltySteps = Math.floor(b.cumulativeBoughtBack / (b.faceValueTotal * 0.05));
-      const buybackYield = baseYield + 0.01 * penaltySteps;
-
-      const priceFactor = bondMarketPriceFactor(b, state, buybackYield);
-      const cost = faceAmount * priceFactor;
-
+      const cost = quote.totalCost;
       if (b.currency === 'local') {
         localBuybackCost += cost;
       } else {
@@ -227,7 +350,7 @@ function processBonds(state: WorldState, d: Decisions, log: string[]) {
         b.status = 'bought_back';
       }
       log.push(
-        `Откуп ${b.id}: ${faceAmount.toFixed(1)} номинал по цене ${(priceFactor * 100).toFixed(1)}% (дох. ${(buybackYield * 100).toFixed(1)}%).`,
+        `Откуп ${b.id}: ${faceAmount.toFixed(1)} (${((faceAmount / b.faceValueTotal) * 100).toFixed(2)}%) по средней цене ${quote.pricePct.toFixed(1)}% (ср. дох. ${quote.effectiveYieldPct.toFixed(1)}%, шагов +1%: ${quote.stepsCrossed}).`,
       );
     }
   }
@@ -240,17 +363,30 @@ function processBonds(state: WorldState, d: Decisions, log: string[]) {
     for (const iss of d.bondIssuances) {
       const years = clamp(Math.round(iss.maturityYears), 1, 20);
       const isUsd = iss.currency === 'usd';
-      const capRem = isUsd ? remCapUsd : remCapLocal;
+      const quote = quoteBondIssuance(
+        state,
+        {
+          currency: iss.currency,
+          maturityYears: years,
+          couponType: iss.couponType,
+          couponRatePct: iss.couponRate !== undefined ? iss.couponRate * 100 : undefined,
+          couponSpreadPct: iss.couponSpread !== undefined ? iss.couponSpread * 100 : undefined,
+        },
+        capBefore.local - remCapLocal,
+        capBefore.usd - remCapUsd,
+      );
+
+      const capRem = quote.effectiveCapacity;
       const amount = Math.min(Math.max(0, iss.amount), capRem);
       if (amount <= 0) {
-        log.push(`Выпуск отклонён: нет ёмкости рынка (${iss.currency}).`);
+        log.push(`Выпуск отклонён: нет ёмкости рынка при таких параметрах купона (${iss.currency}).`);
         continue;
       }
       if (amount < iss.amount) {
         log.push(`Выпуск урезан рынком: запрошено ${iss.amount.toFixed(1)}, размещено ${amount.toFixed(1)}.`);
       }
 
-      const yieldBase = isUsd ? requiredYieldUsd(state, years) : requiredYieldLocal(state, years);
+      const yieldBase = quote.requiredYield;
       const qNow = state.quarter;
       const maturityQuarter = qNow + years * 4;
 
@@ -302,10 +438,10 @@ function processBonds(state: WorldState, d: Decisions, log: string[]) {
       }
 
       if (isUsd) {
-        remCapUsd -= amount;
+        remCapUsd = Math.max(0, remCapUsd - amount);
         state.reservesState.fxUsd += amount;
       } else {
-        remCapLocal -= amount;
+        remCapLocal = Math.max(0, remCapLocal - amount);
       }
 
       log.push(
@@ -584,7 +720,6 @@ export function simulateQuarter(state: WorldState, decisions: Decisions): Quarte
 
   updateDebtAggregates(next);
 
-  // Обновление общества и элит
   updateSocietyAndElites(
     next,
     decisions,
